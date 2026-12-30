@@ -2,12 +2,15 @@
 
 **Personal infrastructure lab · December 2026 · Proxmox VE · Debian · nftables · Linux auditing**
 
+> **Project status · December 30, 2026**  
+> Operation Eight Legs completed its local chat evaluation. **Operation Lifeboat is in progress.** All four virtual machines passed the isolated recovery drill. The workstation backup and standby failover work remains open.
+
 I wanted to run a local AI application without giving it access to the rest of my network. The first build contained it so tightly that I couldn't tell how it would behave in a standard installation. I changed the experiment. Then I tested whether I could recover both environments from a single external SSD.
 
 | Case study | Engineering question | Outcome |
 | --- | --- | --- |
 | [01 · Operation Eight Legs](#operation-eight-legs) | What would a standard installation do with internet access and no user input? | During 13 hours, the only observed application traffic was a GitHub update check. |
-| [02 · Operation Lifeboat](#operation-lifeboat) | Could I recover both environments after losing their local disks? | Four guests restored and booted. New network identities exposed a gateway startup dependency. |
+| [02 · Operation Lifeboat](#operation-lifeboat) | Could I boot all four guests from external backups with their network links disconnected? | Four guests restored and booted. New network identities exposed a gateway startup dependency. |
 
 I ran both projects on a three-node cluster of repurposed Dell Wyse 5060 thin clients with 16 GB of RAM each. Two nodes hosted the test environments. The third hosted a separate training range that remained outside the exercise.
 
@@ -78,9 +81,22 @@ The two environments now held configurations, evidence and working reference mod
 
 ## Operation Lifeboat
 
-**Disaster recovery exercise · December 29**
+**Project in progress · Four-VM recovery drill completed December 29, 2026**
 
-Both restored gateways booted cleanly. Both reported zero failed systemd units. **Neither had its forwarding safeguards running.** The restore had generated new network identities, and the services depended on the original ones.
+The drill covered the virtual machines used in Operation Eight Legs. The broader project also covers the engineering repository, the primary workstation and a standby workstation.
+
+| Milestone | Status as of December 30 |
+| --- | --- |
+| Engineering repository | Verified an off-device archive of the December 27 working tree and Git history. |
+| VM backup and recovery | Restored all four guests to temporary IDs on existing hosts and verified isolated boot and service behavior. |
+| Workload shutdown | Pending. The plan keeps all three cluster nodes online. |
+| Workstation protection | Planned. Configure encrypted, versioned backups and test file recovery. |
+| Standby workstation | Planned. Restore the working environment and demonstrate failover. |
+| Ongoing maintenance | Planned. Schedule backups, retention checks and recurring restore drills. |
+
+### What the drill uncovered
+
+Both restored gateways booted and reported zero failed systemd units. **Key forwarding safeguards had been skipped on startup.** The restore had generated new network identities, and the services depended on the original ones.
 
 We recovered all four guests from an encrypted external SSD, demonstrated offline inference on both application servers, and caught a gateway dependency that every archive integrity check had passed over.
 
