@@ -1,176 +1,166 @@
 # Iron Constellation | Security evaluation and disaster recovery
 
-**Personal infrastructure lab · December 2026 · Proxmox VE · Debian · nftables · Linux auditing**
+**Mark Hess** / Personal infrastructure lab / December 2026 - January 2027
 
-> **Project status · December 30, 2026**  
-> Operation Eight Legs completed its local chat evaluation. **Operation Lifeboat is in progress.** All four virtual machines passed the isolated recovery drill. The workstation backup and standby failover work remains open.
+I built Iron Constellation to test how software behaves on my network and what I can recover after a failure. Two findings changed my procedures. Both restored gateways reported zero failed services even though key safeguards had never started. A workstation backup finished writing successfully with **1,024 bytes of duplicated data** in one encrypted pack.
 
-I wanted to run a local AI application without giving it access to the rest of my network. The first build contained it so tightly that I couldn't tell how it would behave in a standard installation. I changed the experiment. Then I tested whether I could recover both environments from a single external SSD.
+[**Read the incident report - Catching silent corruption in a workstation backup**](./LIFEBOAT-PHASE-F.md)
 
-| Case study | Engineering question | Outcome |
+| Investigation | Engineering question | Outcome |
 | --- | --- | --- |
-| [01 · Operation Eight Legs](#operation-eight-legs) | What would a standard installation do with internet access and no user input? | During 13 hours, the only observed application traffic was a GitHub update check. |
-| [02 · Operation Lifeboat](#operation-lifeboat) | Could I boot all four guests from external backups with their network links disconnected? | Four guests restored and booted. New network identities exposed a gateway startup dependency. |
+| [Operation Eight Legs](#operation-eight-legs) | What does a local AI application do with internet access and no user input? | One application update check in 13 hours. Local chat also worked offline. |
+| [Operation Lifeboat / VM recovery](#four-vm-recovery-drill) | Can four guests boot from external backups with their network links down? | All four booted. New network identities exposed a gateway startup dependency. |
+| [Operation Lifeboat / Workstation recovery](#workstation-backup-and-repair) | Can two independent repositories recover workstation data? | Full reads and sample restores passed on both destinations after a targeted repair. |
 
-I ran both projects on a three-node cluster of repurposed Dell Wyse 5060 thin clients with 16 GB of RAM each. Two nodes hosted the test environments. The third hosted a separate training range that remained outside the exercise.
+**Status / January 2, 2027.** The local chat evaluation and initial workstation backups are complete. Operation Lifeboat continues. The next milestone is a recovery exercise on a standby laptop. Automated scheduling, retention and recurring restore tests remain open.
 
 ## Operation Eight Legs
 
-**Application security assessment · December 23–27**
+*Application security assessment / December 23-27, 2026*
 
 ### Why I changed the experiment
 
-The candidate was Locally Uncensored, a desktop application capable of running language models locally. Before giving it a dedicated workstation, I wanted evidence about unsolicited connections, persistence, access to sensitive files and whether chat actually worked offline.
+I wanted to evaluate Locally Uncensored, a desktop application for running language models, before dedicating a workstation to it. The first build used a restricted launcher, a dedicated account, blocked agent tools and an external Ollama engine. It showed that I could enforce a narrow policy. It also left me with a question.
 
-The first environment used a restricted launcher, a dedicated application account, blocked agent tools and an external Ollama engine. It demonstrated that we could enforce a narrow operating policy. It left a question unanswered. **Was the application quiet because of its defaults, or because we had taken away its options?**
+**Was the application quiet because of its defaults, or because we had taken away its options?**
 
-I kept that environment as a reference and commissioned a second build on a separate node. I chose a standard desktop installation, the bundled inference engine and a 13-hour observation window. We kept network containment outside the application so we could observe its behavior without giving it a route to the home or management networks.
+I kept that build as a reference and commissioned a second installation on a separate node. I selected the bundled inference engine and kept network containment outside the application. That let us observe a standard desktop workflow while keeping the home and management networks out of reach.
+
+The lab ran on three repurposed Dell Wyse 5060 thin clients with 16 GB of RAM each. Two Proxmox VE nodes hosted the evaluation environments. The third hosted a separate training range outside the exercise.
 
 | Design choice | Hardened reference | Standard evaluation |
 | --- | --- | --- |
 | Linux package | 3.1.8 | 3.1.9 |
-| Launch path | Restricted launcher and dedicated account | Desktop menu and ordinary unprivileged account |
+| Launch | Restricted launcher, dedicated account | Desktop menu, ordinary unprivileged account |
 | Inference | Ollama | Bundled llama.cpp engine |
-| Internet access | Short, controlled windows | Monitored web access through a dedicated gateway |
+| Internet access | Short controlled windows | Monitored web access through a dedicated gateway |
 | Model | Llama 3.2 3B Instruct | Llama 3.2 3B Instruct, Q4_K_M |
 
-The release and engine changed together. This comparison supports a deployment decision, but it cannot isolate the effect of any single control.
+The release and inference engine changed together. I used the comparison to make a deployment decision. It cannot isolate the effect of any single control.
 
 ### Where we collected evidence
 
 ```mermaid
 flowchart LR
-    VM["Desktop VM · local model"] --> GW["Dedicated gateway VM"]
-    GW -->|"Timed web access"| Web["Public internet"]
-    GW -->|"Denied"| LAN["Private and management networks"]
-    VM -.->|"Audit events and canaries"| Host["Proxmox host watchdog"]
-    GW -.->|"DNS, flow and lockout records"| Host
+    A["Debian desktop VM"] --> B["Dedicated gateway VM"]
+    B --> C["Permitted internet traffic"]
+    B -.-> D["Blocked home and management routes"]
+    A --> E["Guest audit logs and system inventories"]
+    B --> F["DNS and connection logs"]
 ```
 
-Before installation, we matched the Debian package's SHA-256 digest to release metadata, verified its minisign signature against the project key and inspected its contents. We found no package-maintainer scripts, setuid files or startup units. We separately verified the model digest before importing it through the application's file picker.
+Before installation, we matched the Debian package's SHA-256 digest to release metadata, verified its minisign signature against the project key and inspected the package contents. We found no maintainer scripts, setuid files or startup units. We verified the model digest separately before import.
 
-We disabled automatic update downloads while leaving update checks enabled so the build under observation would stay fixed. We skipped optional downloads and used no personal accounts or real credentials. Guest audit logs and before-and-after inventories covered local activity. Gateway records provided a separate view of outbound traffic.
+I kept update checks enabled and disabled automatic downloads to hold the build constant. We skipped optional downloads and used synthetic credentials. Guest audit records identified local activity. Gateway logs gave us a separate view of outbound traffic.
 
 ### The alert that looked like credential access
 
-During model import, a canary file named `.netrc` triggered containment. An application reading a credential file would have changed my deployment decision. The first question was which process had opened it.
+During model import, access to a decoy `.netrc` file triggered containment. A direct credential read by the application would have changed my deployment decision. We kept the guest's network link down while we checked which process opened the file.
 
-The audit trail identified `xdg-desktop-portal-gtk`. The desktop file picker had inspected hidden files while browsing the home directory. The application initiated the dialog, but the portal performed the read. We reviewed the event with the guest's network link down before resuming.
+The audit trail identified **`xdg-desktop-portal-gtk`**. The application opened a file dialog, and the desktop portal inspected hidden files while browsing the home directory.
 
-Three other setup alerts traced to an operator file search, a download tool checking its usual credentials file and a gateway counter carrying the model download into the next observation window. All four alerts triggered containment within **31–57 seconds**. We changed the operator procedure to keep routine tooling away from the decoys and documented the counter defect.
+Three other setup alerts traced to an operator search, a download tool checking its usual credentials file and a gateway counter carrying the model download into the next observation window. All four alerts triggered containment within **31-57 seconds**. We changed the operator procedure to keep routine tools away from decoys and documented the counter defect.
 
 ### Findings and release decision
 
 | Test | Observed result |
 | --- | --- |
-| 13-hour online idle period | 77 of 77 scheduled samples clean. One application update check. The entire guest uploaded about 6.1 KB, including time synchronization. |
-| Offline chat | The local model answered with the gateway closed. No application connection attempt was observed during that test. |
+| 13-hour online idle period | 77 of 77 scheduled samples clean. One GitHub update check. The entire guest uploaded about 6.1 KB, including time synchronization. |
+| Offline chat | The local model answered with the gateway closed. No application connection attempt was observed during the test. |
 | Local exposure | The new inference listener bound to loopback only. |
-| Persistence | No new startup entries, scheduled jobs or privileged services attributable to the application. It stayed closed across a reboot and 12 post-reboot samples over two hours. |
-| Desktop behavior | Closing the window left the application running in the tray. Explicitly quitting stopped it. |
+| Persistence | No new startup entries, scheduled jobs or privileged services attributable to the application. It stayed closed across a reboot and 12 samples over two hours. |
+| Desktop behavior | Closing the window left the app in the tray. Explicitly quitting stopped it. |
 
-**Decision:** I recommended proceeding to a dedicated, isolated workstation evaluation for local chat. The observed traffic and persistence checks gave me no reason to require the custom launcher for that use case.
+**Decision.** I recommended a dedicated, isolated workstation evaluation for local chat. The observed behavior gave me no reason to require the custom launcher for that workflow.
 
-The assessment covered a specific Linux package and workflow. We could identify update destinations and transfer sizes, but we did not decrypt TLS payloads. Local audit evidence assumes an uncompromised guest kernel. GPU execution, multimedia downloads, computer control, agents, cloud services and remote access remained outside scope. The results cannot establish that the software is malware-free.
-
-### Why recovery came next
-
-The two environments now held configurations, evidence and working reference models worth preserving. Each pair of guests shared a physical SSD with its own snapshots. I wanted to know what would survive a drive failure before standing down the workloads.
-
----
+We observed destinations and transfer sizes without decrypting TLS payloads. Local auditing assumed an uncompromised guest kernel. GPU execution, multimedia downloads, computer control, agents, cloud services and remote access remained outside scope. These results cannot establish that the application is malware-free.
 
 ## Operation Lifeboat
 
-**Project in progress · Four-VM recovery drill completed December 29, 2026**
+Each evaluation node held its virtual disks and local snapshots on the same SSD. A single drive failure could take out both. Before shutting down the workloads, I wanted to know whether I could recover the guests from the external drive on my desk.
 
-The drill covered the virtual machines used in Operation Eight Legs. The broader project also covers the engineering repository, the primary workstation and a standby workstation.
+### Four-VM recovery drill
 
-| Milestone | Status as of December 30 |
-| --- | --- |
-| Engineering repository | Verified an off-device archive of the December 27 working tree and Git history. |
-| VM backup and recovery | Restored all four guests to temporary IDs on existing hosts and verified isolated boot and service behavior. |
-| Workload shutdown | Pending. The plan keeps all three cluster nodes online. |
-| Workstation protection | Planned. Configure encrypted, versioned backups and test file recovery. |
-| Standby workstation | Planned. Restore the working environment and demonstrate failover. |
-| Ongoing maintenance | Planned. Schedule backups, retention checks and recurring restore drills. |
+*December 29, 2026 / Proxmox VE, vzdump, LUKS, SHA-256*
 
-### What the drill uncovered
-
-Both restored gateways booted and reported zero failed systemd units. **Key forwarding safeguards had been skipped on startup.** The restore had generated new network identities, and the services depended on the original ones.
-
-We recovered all four guests from an encrypted external SSD, demonstrated offline inference on both application servers, and caught a gateway dependency that every archive integrity check had passed over.
-
-| 4 of 4 | 46 minutes | 100 minutes | 0 |
+| Guests restored and booted | Backup and verification | Recovery drill including cleanup | Original guests interrupted |
 | --- | --- | --- | --- |
-| Guests restored and booted | Backup and verification | Isolated recovery drill, including cleanup | Original guests interrupted |
+| **4 of 4** | **46 minutes** | **100 minutes** | **0** |
 
-The timings cover separate lab runs. The recovery drill included sequential testing and manual authentication. It establishes a baseline for future exercises, not a production recovery time guarantee.
-
-### The risk I wanted to remove
-
-Each node held its virtual disks and snapshot history on a single SSD. A drive failure could take out both the running workload and every local rollback point. I wanted to answer one question before retiring the workloads for the season.
-
-> If I lost a node's SSD tonight, could I recover its guests from the copy sitting on my desk?
-
-I made the external SSD the required source for the drill. The faster copies on the cluster stayed available for emergencies, but using them would have skipped the transfer path I needed to test.
-
-### How the drill worked
+These were separate lab runs with sequential testing and manual authentication. The timings provide a baseline for future exercises.
 
 ```mermaid
-flowchart TD
-    A["Node A · gateway and hardened AI guest"] -->|vzdump| C["Node-local archives"]
-    B["Node B · gateway and standard AI guest"] -->|vzdump| C
-    C -->|SSH via Linux workstation| D["External SSD · LUKS · SHA-256 manifest"]
-    D -->|Read back and verify| E["Fresh staging on the restore node"]
-    E --> F["One temporary VM · all network links down"]
-    F --> G["Boot and service checks"]
-    G --> H["Verify identity, remove test resources, compare originals"]
+flowchart LR
+    A["Three live guests and one stopped guest"] --> B["Proxmox vzdump archives"]
+    B --> C["Encrypted external SSD"]
+    C --> D["Temporary guest IDs with links down"]
+    D --> E["Two gateways / forwarding safeguards"]
+    D --> F["Two AI guests / offline inference"]
+    E --> G["Remove test guests and verify cluster"]
+    F --> G
 ```
 
-Running one restore at a time kept the original guests available. We limited the larger running application's test copy to 4 GB and two virtual CPUs to avoid triggering the host's memory watchdog.
+**Backup integrity.** We confirmed filesystem freeze and thaw on the three live guests, checked the VMA archives, matched SHA-256 digests after transfer and tested the compressed streams on the external SSD. The four archives and supporting host records occupied about 13 GB.
 
-**Backup integrity.** Native Proxmox `vzdump` jobs captured three live guests with confirmed filesystem freeze and thaw, plus one powered-off guest. We checked the VMA archives on the nodes, matched their SHA-256 digests to the external copies, and tested the compressed streams directly from the SSD. The four VM archives and supporting host records occupied about **13 GB**.
-
-**Isolation.** Each restore received a temporary cluster-wide ID and new MAC addresses. We verified every virtual link was administratively down before boot. The original gateways stayed closed and the host watchdog remained active. For the hardened guest with no management agent, I required console verification and handled authentication myself. That avoided mounting a sandbox filesystem directly on a hypervisor.
+**Isolation.** I required the external SSD as the restore source. We restored one guest at a time onto existing hosts, assigned temporary IDs and new MAC addresses, and verified every virtual link was down before boot. The host watchdog remained active. I handled console authentication for the hardened guest so its filesystem stayed off the hypervisor. We limited the larger application test copy to 4 GB of RAM and two virtual CPUs.
 
 ### The failure a green dashboard missed
 
-The gateways used MAC addresses in systemd `.link` files to assign stable names to the external and sandbox interfaces. Proxmox's `--unique` restore option gave the test copies fresh MAC addresses. Linux assigned generic interface names instead.
+Both restored gateways booted with **zero failed systemd units**. Their forwarding safeguards had been skipped.
 
-The traffic-control, forwarding and guard services depended on the expected names. Their start conditions were unmet, so systemd skipped them. A check limited to failed units would have passed both gateways.
+The gateways used MAC addresses in systemd `.link` files to name their external and sandbox interfaces. The Proxmox `--unique` option generated new addresses. Linux assigned generic interface names, so the start conditions for several protective services no longer matched.
 
-We matched the virtual adapter slots to their intended roles, renamed the interfaces at runtime on the isolated copies, and checked the services directly. On the first gateway, the guard started before the outbound drop rule was ready. **It locked the gateway and refused forwarding.** That gave us an unexpected demonstration of the fail-closed design. After documented recovery, both gateways matched their originals' expected closed state.
+We mapped the virtual adapters to their intended roles and renamed the interfaces at runtime on the isolated copies. On the first gateway, the guard started before the outbound drop rule was ready. It locked the gateway and refused forwarding. After recovery, both gateways matched their expected closed state.
 
-**Recovery procedure for the next operator**
+| Restored role | Acceptance evidence |
+| --- | --- |
+| Hardened gateway | 46 of 46 reference files matched. Observed lockout and recovery after interface remapping. |
+| Standard gateway | 67 of 67 files matched. Guard, capture and monitoring services active after remapping. |
+| Hardened AI guest | Console boot, launcher and model integrity checks, then offline inference through Ollama. |
+| Standard AI guest | 138 of 138 application and monitoring files matched. Verified the model digest and ran the bundled engine offline. |
 
-1. Determine whether the original guest can still appear on the network. Never introduce a duplicate identity alongside it.
-2. For a replacement, preserve the original MACs only after retiring the original guest. For a parallel drill, use fresh MACs and map each interface to its intended role while disconnected.
-3. Check the actual interface names, traffic-control rules, guard status and forwarding policy. Inspect skipped service conditions alongside failed units.
-4. Keep links disconnected until the expected closed state is confirmed. Test live traffic separately on an authorized isolated network.
+Both engines answered the same factual prompt. The smoke test covered model loading and generation. After cleanup, no temporary guests, disks or interfaces remained. Original configuration hashes and snapshot inventories were unchanged, all three nodes retained quorum, and the external manifest passed again.
 
-### Acceptance evidence
+**What changed in the recovery procedure**
 
-| Restored role | What we demonstrated | Result |
-| --- | --- | --- |
-| Hardened gateway | 46 of 46 reference files matched. Observed lockout and recovery after interface remapping. | Pass |
-| Standard gateway | 67 of 67 files matched. Guard, capture and monitoring services active after interface remapping. | Pass |
-| Hardened AI guest | Console boot, launcher and model integrity checks, then local inference through Ollama. | Pass |
-| Standard AI guest | 138 of 138 application and monitoring files matched. Verified model digest and ran the bundled inference engine offline. | Pass |
+1. Establish whether the original guest could reappear on the network. Avoid duplicate identities.
+2. For a replacement, preserve original MAC addresses only after retiring the original guest. For a parallel drill, use fresh addresses and map each interface while disconnected.
+3. Check actual interface names, traffic-control rules, guard status, forwarding policy and skipped service conditions.
+4. Keep links down until the expected closed state is confirmed. Test live traffic separately on an authorized isolated network.
 
-Both inference engines answered the same short factual prompt. That smoke test exercised model loading and generation. We did not benchmark model quality or test the full desktop interface.
+The drill demonstrated recovery of archived guest states on existing hosts. Bare-metal host reconstruction, recovery of earlier local snapshots and live forwarding through a restored gateway remain untested.
 
-After each test, cleanup required a matching restore record, temporary identity and disk ownership. The final comparison found **no temporary VMs, disks or network interfaces**, unchanged original configuration hashes and snapshot inventories, and all three nodes in quorum. The external manifest passed before and after the drill.
+### Workstation backup and repair
 
-### What I would sign off on
+*January 2, 2027 / Restic, OpenSSH/SFTP, LUKS, Docker, Bash, Python and SQLite*
 
-**Demonstrated** — Recovery of four guest states from independent media onto existing Proxmox hosts, with isolated boot and application or service checks.
+I selected two independent destinations for the workstation's home directory, system configuration and Docker data. One repository lives on a removable encrypted SSD. The other uses a restricted SFTP account on a separate host. Because the SFTP account can delete its own backup data, I keep the removable copy disconnected between runs.
 
-**Still unproven** — Rebuilding a bare-metal host, recovering historical snapshots from external storage, and passing traffic through a restored gateway. This drill deliberately kept every restored link down. The external archives capture the backed-up guest states. Earlier snapshots remain local.
+Eleven minutes after all six initial captures finished, a full repository read flagged one damaged network pack. A second read reproduced the same fault. We preserved the evidence, rehearsed the repair and recovered the missing data from the workstation. I accepted the run after both destinations passed the following checks.
 
----
+| Final verification | Removable SSD | Network repository after repair |
+| --- | ---: | ---: |
+| Packs passing a full read | 651 / 651 | 656 / 656 |
+| Document, video and Git restore comparisons | 3,847 matched | 3,848 matched |
+| Sensitive recovery items compared | 39 / 39 | 39 / 39 |
+| Restored Git history | Clean, matching HEAD | Clean, matching HEAD |
+
+**The cause remains unresolved.** The removable SSD is the primary recovery copy. I specified a full read after each network backup while that destination remains under observation.
+
+[Read the Phase F incident timeline, repair decisions and verification limits](./LIFEBOAT-PHASE-F.md)
+
+### Recovery milestones
+
+| Milestone | Status as of January 2, 2027 |
+| --- | --- |
+| Engineering repository | Verified an off-device archive of the working tree and Git history. |
+| VM recovery and workload shutdown | Restored all four evaluation guests in isolation. Stood down the workloads with all three cluster nodes online. |
+| Workstation protection | Initial encrypted backups, full repository reads and sample restores passed on both destinations. |
+| Standby workstation | Replacement SSD installed. Rebuilding the environment and demonstrating failover remain open. |
+| Ongoing maintenance | Automated scheduling, retention and recurring restore drills remain open. |
 
 ## My role and evidence
 
-I owned the lab, set the recovery objective and operating boundaries, selected the external recovery source, approved the test sequence and reviewed the results. I used Claude Code as the implementation agent for scripting, execution and evidence collection, and ChatGPT for a second technical review. I retained authorization over changes and performed the interactive console authentication.
+I own the lab, set the operating boundaries and acceptance criteria, chose the recovery sources, performed interactive authentication and approved the repair. I used Claude Code for scripting, execution and evidence collection, and ChatGPT for a second technical review.
 
-These case studies summarize the December application evaluation and the December 29 backup and recovery records. I have kept the raw logs, machine identifiers, credentials and backup images private.
+These case studies summarize my December 2026 application evaluation, VM recovery drill and January 2027 workstation backup records. I keep raw logs, machine identifiers, credentials and backup images private.
